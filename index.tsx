@@ -229,13 +229,13 @@ const extractDetailed = (node: XMLNode): UniversalData | null => {
     if (node.name === "DOC" || dataMap["TITLE"] === "日本年金機構からのお知らせ") {
         return {
             docType: 'ANNOUNCEMENT',
-            title: dataMap["TITLE"] || "日本年金機構からのお知らせ",
-            docNo: dataMap["DOCNO"] || "",
-            creationDateJP: dataMap["DATE"] || "",
-            recipient: recipient,
-            senderAff: author.aff || "",
-            senderName: author.name || "",
-            mainText: mainText,
+            title: dataMap["TITLE"] || (dataMap["TOTATUNO"] ? "到達通知（鑑文書）" : "日本年金機構からのお知らせ"),
+            docNo: dataMap["DOCNO"] || (dataMap["TOTATUNO"] ? `到達番号 ${dataMap["TOTATUNO"]}` : ""),
+            creationDateJP: dataMap["DATE"] || dataMap["TOTATUDATE"] || "",
+            recipient: (recipient.aff || recipient.name) ? recipient : { aff: dataMap["HOJIGRPNAME"], name: dataMap["SSEISYANAME"], honorific: dataMap["SSEISYANAME"] ? "様" : undefined },
+            senderAff: author.aff || dataMap["ATESK"] || "",
+            senderName: author.name || [dataMap["SSATANTOU"], dataMap["SSASYANAME"], dataMap["SSASYATEL"]].filter(Boolean).join("　"),
+            mainText: mainText.length ? mainText : (dataMap["HBUN"] ? [dataMap["HBUN"]] : []),
             appendices: appendices,
             rows: []
         };
@@ -723,8 +723,9 @@ const render = () => {
     if ((window as any).lucide) (window as any).lucide.createIcons();
 };
 
-const handleUpload = async (e: Event) => {
-    const files = Array.from((e.target as HTMLInputElement).files || []);
+const handleUpload = (e: Event) => loadFiles(Array.from((e.target as HTMLInputElement).files || []));
+
+const loadFiles = async (files: File[]) => {
     if (files.length === 0) return;
     state.isLoading = true; render();
     const caseMap = new Map<string, AppFile[]>();
@@ -747,7 +748,7 @@ const handleUpload = async (e: Event) => {
         };
         outer:
         for (const f of files) {
-            if (f.name.endsWith('.zip')) {
+            if (f.name.toLowerCase().endsWith('.zip')) {
                 const zip = await new JSZip().loadAsync(f);
                 for (const p of Object.keys(zip.files)) {
                     const entry = zip.files[p];
@@ -772,8 +773,9 @@ const handleUpload = async (e: Event) => {
             }
         }
         if (limitExceeded) alert(`ファイルが大きすぎます（上限: ${MAX_UPLOAD_ENTRIES}件 / ${MAX_UPLOAD_TOTAL_CHARS.toLocaleString()}文字）。読み込めた範囲までを表示します。`);
+        if (caseMap.size === 0) { alert('XMLファイルが見つかりませんでした（XML または XML を含む ZIP を指定してください）。'); return; }
         state.cases = Array.from(caseMap.entries()).map(([folderName, files]) => ({ folderName, files, isOpen: true }));
-        if (state.cases.length > 0) { state.selectedCaseIdx = 0; state.selectedFileIdx = 0; }
+        state.selectedCaseIdx = 0; state.selectedFileIdx = 0;
     } finally {
         state.isLoading = false; render();
     }
@@ -807,5 +809,9 @@ const assertEqual = (actual: unknown, expected: unknown, msg: string) => {
 assertEqual(csvCell('=1+1'), `"'=1+1"`, "csvCell should escape formula injection");
 assertEqual(csvCell('a,b"c'), `"a,b""c"`, "csvCell should escape quotes");
 assertEqual(escapeHTML('<img src=x onerror=alert(1)>').includes('<'), false, "escapeHTML should strip angle brackets");
+
+// ドラッグ＆ドロップ（未処理だとブラウザがファイルを開いてしまう）
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { e.preventDefault(); if (!state.isLoading) loadFiles(Array.from(e.dataTransfer?.files || [])); });
 
 render();
