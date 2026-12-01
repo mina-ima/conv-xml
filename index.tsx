@@ -50,6 +50,7 @@ interface AppFile {
     content: string;
     parsed?: XMLNode;
     analysis?: UniversalData;
+    pdfUrl?: string;
 }
 
 interface CaseEntry {
@@ -660,7 +661,7 @@ const render = () => {
                     <button id="btn-csv" class="flex items-center gap-2 px-6 py-2 rounded-xl font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-all shadow-md">
                         <i data-lucide="download" size="18"></i> CSV保存
                     </button>` : ''}
-                    <button id="btn-pdf" class="flex items-center gap-2 px-6 py-2 rounded-xl font-bold bg-rose-600 text-white hover:bg-rose-700 transition-all shadow-md">
+                    <button id="btn-pdf" class="${cur?.pdfUrl ? 'hidden' : ''} flex items-center gap-2 px-6 py-2 rounded-xl font-bold bg-rose-600 text-white hover:bg-rose-700 transition-all shadow-md">
                         <i data-lucide="printer" size="18"></i> PDF保存(印刷)
                     </button>
                 </div>
@@ -676,13 +677,14 @@ const render = () => {
                     `).join('')}
                 </aside>
                 <main class="flex-1 bg-slate-200 overflow-y-auto p-12 print:p-0 print:bg-white print:overflow-visible print:h-auto">
-                    <div class="mb-8 flex justify-center bg-white p-2 rounded-2xl w-fit mx-auto shadow-sm no-print border border-slate-300">
+                    <div class="mb-8 flex justify-center bg-white p-2 rounded-2xl w-fit mx-auto shadow-sm no-print border border-slate-300 ${cur?.pdfUrl ? 'hidden' : ''}">
                         <button id="sumV" class="px-10 py-3 rounded-xl font-black ${state.viewMode === 'summary' || state.viewMode === 'calculator' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}">帳票プレビュー</button>
                         <button id="allV" class="px-10 py-3 rounded-xl font-black ${state.viewMode === 'all' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}">全項目一覧</button>
                         <button id="treeV" class="px-10 py-3 rounded-xl font-black ${state.viewMode === 'tree' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}">XML構造解析</button>
                     </div>
                     <div class="print-area print:m-0 print:w-full">
-                        ${state.viewMode === 'calculator' && data ? renderCalculatorView(data) :
+                        ${cur?.pdfUrl ? `<iframe src="${cur.pdfUrl}" title="${escapeHTML(cur.name)}" class="w-full h-[85vh] bg-white rounded-2xl shadow"></iframe>` :
+                          state.viewMode === 'calculator' && data ? renderCalculatorView(data) :
                           (state.viewMode === 'all' ? renderAllFields(cur?.parsed) :
                           (state.viewMode !== 'tree' && data ? 
                             (data.docType === 'SUMMARY' ? renderSummarySheet(data) : 
@@ -723,6 +725,8 @@ const render = () => {
     if ((window as any).lucide) (window as any).lucide.createIcons();
 };
 
+const revokePdfUrls = () => state.cases.forEach(c => c.files.forEach(f => f.pdfUrl && URL.revokeObjectURL(f.pdfUrl)));
+
 const handleUpload = (e: Event) => loadFiles(Array.from((e.target as HTMLInputElement).files || []));
 
 const loadFiles = async (files: File[]) => {
@@ -752,13 +756,23 @@ const loadFiles = async (files: File[]) => {
                 const zip = await new JSZip().loadAsync(f);
                 for (const p of Object.keys(zip.files)) {
                     const entry = zip.files[p];
-                    if (entry.dir || !p.toLowerCase().endsWith('.xml')) continue;
+                    const isPdf = p.toLowerCase().endsWith('.pdf');
+                    if (entry.dir || !(isPdf || p.toLowerCase().endsWith('.xml'))) continue;
                     entryCount++;
                     if (entryCount > MAX_UPLOAD_ENTRIES) { limitExceeded = true; break outer; }
                     // ponytail: JSZip は展開後サイズを公開APIで出さないので中央ディレクトリの値を直接読む。
                     // 申告値は偽装可能なので展開後の実測チェックも残す。
                     const declared = (entry as any)._data?.uncompressedSize ?? 0;
                     if (totalChars + declared > MAX_UPLOAD_TOTAL_CHARS) { limitExceeded = true; break outer; }
+                    if (isPdf) {
+                        const bytes = await entry.async('uint8array');
+                        totalChars += bytes.length;
+                        if (totalChars > MAX_UPLOAD_TOTAL_CHARS) { limitExceeded = true; break outer; }
+                        const dir = p.split('/')[0] || "一括";
+                        if (!caseMap.has(dir)) caseMap.set(dir, []);
+                        caseMap.get(dir)!.push({ name: p.split('/').pop()!, fullPath: p, content: '', pdfUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
+                        continue;
+                    }
                     const content = await entry.async('string');
                     totalChars += content.length;
                     if (totalChars > MAX_UPLOAD_TOTAL_CHARS) { limitExceeded = true; break outer; }
@@ -774,15 +788,19 @@ const loadFiles = async (files: File[]) => {
         }
         if (limitExceeded) alert(`ファイルが大きすぎます（上限: ${MAX_UPLOAD_ENTRIES}件 / ${MAX_UPLOAD_TOTAL_CHARS.toLocaleString()}文字）。読み込めた範囲までを表示します。`);
         if (caseMap.size === 0) { alert('XMLファイルが見つかりませんでした（XML または XML を含む ZIP を指定してください）。'); return; }
+        revokePdfUrls();
         state.cases = Array.from(caseMap.entries()).map(([folderName, files]) => ({ folderName, files, isOpen: true }));
         state.selectedCaseIdx = 0; state.selectedFileIdx = 0;
+    } catch (err) {
+        caseMap.forEach(fs => fs.forEach(f => f.pdfUrl && URL.revokeObjectURL(f.pdfUrl)));
+        throw err;
     } finally {
         state.isLoading = false; render();
     }
 };
 
 const attach = () => {
-    document.getElementById('home')?.addEventListener('click', () => { state.cases = []; render(); });
+    document.getElementById('home')?.addEventListener('click', () => { revokePdfUrls(); state.cases = []; render(); });
     document.getElementById('btn-open')?.addEventListener('click', () => document.getElementById('zipIn2')?.click());
     document.getElementById('zipIn2')?.addEventListener('change', handleUpload);
     document.getElementById('sumV')?.addEventListener('click', () => { state.viewMode = 'summary'; render(); });
